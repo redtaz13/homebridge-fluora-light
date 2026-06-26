@@ -62,7 +62,7 @@ export class FluoraClient {
       let timeout: ReturnType<typeof setTimeout> | undefined;
       let isSettled = false;
 
-      function settle(callback: () => void) {
+      const settle = (callback: () => void) => {
         if (isSettled) {
           return;
         }
@@ -73,9 +73,9 @@ export class FluoraClient {
           timeout = undefined;
         }
 
-        agent.close();
+        this.safelyCloseAgent(agent);
         callback();
-      }
+      };
 
       function onError(error: Error) {
         settle(() => reject(error));
@@ -123,7 +123,7 @@ export class FluoraClient {
 
       timeout = setTimeout(() => {
         settle(() => {
-          req.reset();
+          this.safelyResetRequest(req);
           reject(new Error(`Fluora ${method} ${type} request timed out after ${this.timeoutMs}ms`));
         });
       }, this.timeoutMs);
@@ -141,5 +141,29 @@ export class FluoraClient {
       request_id: Date.now(),
       ...params,
     };
+  }
+
+  private safelyCloseAgent(agent: Agent) {
+    try {
+      agent.close();
+    } catch (error) {
+      if (!this.isDgramNotRunningError(error)) {
+        throw error;
+      }
+    }
+  }
+
+  private safelyResetRequest(req: ReturnType<typeof coapRequest>) {
+    try {
+      req.reset();
+    } catch (error) {
+      if (!this.isDgramNotRunningError(error)) {
+        throw error;
+      }
+    }
+  }
+
+  private isDgramNotRunningError(error: unknown): boolean {
+    return error instanceof Error && error.message === 'Not running';
   }
 }
