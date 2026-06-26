@@ -1,0 +1,6 @@
+node_modules/
+dist/
+npm-debug.log*
+test/hbConfig/*
+!test/hbConfig/auth.json
+!test/hbConfig/config.json
