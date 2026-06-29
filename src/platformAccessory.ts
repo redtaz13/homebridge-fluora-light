@@ -6,6 +6,7 @@ import type { FluoraDevice, FluoraHomebridgePlatform } from './platform.js';
 const SNAPSHOT_CACHE_MS = 1000;
 const REFRESH_INTERVAL_MS = 5000;
 const ON_OFF_VALUE_ID = 'phnzVG';
+const BRIGHTNESS_VALUE_ID = 'vChKsv';
 const SATURATION_VALUE_ID = 'opm8As';
 const HUE_VALUE_ID = 'HMKtSa';
 const MODE_VALUE_ID = 'Cxu5QC';
@@ -13,6 +14,7 @@ const MANUAL_MODE_VALUE = 2;
 
 interface LightState {
   On: boolean;
+  Brightness: number;
   Hue: number;
   Saturation: number;
 }
@@ -22,6 +24,7 @@ interface OnSnapshot {
 }
 
 interface ColorSnapshot {
+  brightness: number;
   hue: number;
   saturation: number;
 }
@@ -48,6 +51,7 @@ export class FluoraPlatformAccessory {
 
     this.state = {
       On: false,
+      Brightness: 100,
       Hue: 0,
       Saturation: 0,
       ...this.accessory.context.state,
@@ -64,11 +68,14 @@ export class FluoraPlatformAccessory {
       || this.accessory.addService(this.platform.Service.Lightbulb);
 
     this.service.setCharacteristic(this.platform.Characteristic.Name, this.device.nickname);
-    this.removeBrightnessCharacteristic();
 
     this.service.getCharacteristic(this.platform.Characteristic.On)
       .onSet(this.setOn.bind(this))
       .onGet(this.getOn.bind(this));
+
+    this.service.getCharacteristic(this.platform.Characteristic.Brightness)
+      .onSet(this.setBrightness.bind(this))
+      .onGet(this.getBrightness.bind(this));
 
     this.service.getCharacteristic(this.platform.Characteristic.Hue)
       .onSet(this.setHue.bind(this))
@@ -140,6 +147,32 @@ export class FluoraPlatformAccessory {
       return snapshot.on;
     } catch (error) {
       this.throwCommunicationFailure('On', error);
+    }
+  }
+
+  async setBrightness(value: CharacteristicValue) {
+    const brightness = this.clamp(value as number, 0, 100);
+
+    try {
+      await this.setParameter(BRIGHTNESS_VALUE_ID, brightness / 100);
+      await this.setParameter(MODE_VALUE_ID, MANUAL_MODE_VALUE);
+
+      this.state.Brightness = brightness;
+      this.updateCachedColorSnapshot({ brightness });
+      this.service.updateCharacteristic(this.platform.Characteristic.Brightness, brightness);
+      this.platform.log.debug('Set Fluora Brightness -> %d', brightness);
+    } catch (error) {
+      this.throwCommunicationFailure('Brightness', error);
+    }
+  }
+
+  async getBrightness(): Promise<CharacteristicValue> {
+    try {
+      const snapshot = await this.getColorSnapshot();
+      this.platform.log.debug('Get Fluora Brightness -> %d', snapshot.brightness);
+      return snapshot.brightness;
+    } catch (error) {
+      this.throwCommunicationFailure('Brightness', error);
     }
   }
 
@@ -298,17 +331,20 @@ export class FluoraPlatformAccessory {
       this.cachedColorSnapshot = colorSnapshot;
       this.cachedColorSnapshotAt = Date.now();
       this.state.On = onSnapshot.on;
+      this.state.Brightness = colorSnapshot.brightness;
       this.state.Hue = colorSnapshot.hue;
       this.state.Saturation = colorSnapshot.saturation;
 
       this.service.updateCharacteristic(this.platform.Characteristic.On, onSnapshot.on);
+      this.service.updateCharacteristic(this.platform.Characteristic.Brightness, colorSnapshot.brightness);
       this.service.updateCharacteristic(this.platform.Characteristic.Hue, colorSnapshot.hue);
       this.service.updateCharacteristic(this.platform.Characteristic.Saturation, colorSnapshot.saturation);
 
       this.platform.log.debug(
-        'Refreshed Fluora state for %s -> On: %s, Hue: %d, Saturation: %d',
+        'Refreshed Fluora state for %s -> On: %s, Brightness: %d, Hue: %d, Saturation: %d',
         this.device.nickname,
         onSnapshot.on,
+        colorSnapshot.brightness,
         colorSnapshot.hue,
         colorSnapshot.saturation,
       );
@@ -328,8 +364,13 @@ export class FluoraPlatformAccessory {
   private parseColorSnapshot(response: FluoraResponse): ColorSnapshot {
     const payload = this.getRecord(response, 'payload');
     const palette = this.getRecord(payload, 'palette');
+    const brightness = this.getTypedPayloadValue(palette, 'master_brightness', 'number');
     const hue = this.getTypedPayloadValue(palette, 'hue', 'number');
     const saturation = this.getTypedPayloadValue(palette, 'saturation', 'number');
+
+    if (!Number.isFinite(brightness)) {
+      throw new Error('payload.palette.master_brightness.v was not finite');
+    }
 
     if (!Number.isFinite(hue)) {
       throw new Error('payload.palette.hue.v was not finite');
@@ -340,6 +381,7 @@ export class FluoraPlatformAccessory {
     }
 
     return {
+      brightness: this.clamp(brightness * 100, 0, 100),
       hue: this.clamp(hue * 360, 0, 360),
       saturation: this.clamp(saturation * 100, 0, 100),
     };
@@ -372,17 +414,6 @@ export class FluoraPlatformAccessory {
 
   private clamp(value: number, min: number, max: number): number {
     return Math.min(Math.max(value, min), max);
-  }
-
-  private removeBrightnessCharacteristic() {
-    const brightness = this.service.testCharacteristic(this.platform.Characteristic.Brightness);
-    if (!brightness) {
-      return;
-    }
-
-    this.service.removeCharacteristic(
-      this.service.getCharacteristic(this.platform.Characteristic.Brightness),
-    );
   }
 
   private throwCommunicationFailure(characteristic: string, error: unknown): never {

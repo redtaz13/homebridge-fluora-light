@@ -2,7 +2,7 @@
   "name": "homebridge-fluora-light",
   "displayName": "Fluora",
   "type": "module",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Homebridge platform plugin for Fluora smart lights.",
   "author": "Ruby Nealon",
   "license": "MIT",
