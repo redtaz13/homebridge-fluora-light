@@ -60,7 +60,7 @@ export class FluoraPlatformAccessory {
 
     this.accessory.getService(this.platform.Service.AccessoryInformation)!
       .setCharacteristic(this.platform.Characteristic.Manufacturer, 'Fluora')
-      .setCharacteristic(this.platform.Characteristic.Model, 'Fluora Smart Light')
+      .setCharacteristic(this.platform.Characteristic.Model, this.device.model ?? 'Fluora Smart Light')
       .setCharacteristic(this.platform.Characteristic.SerialNumber, this.device.serial)
       .setCharacteristic(this.platform.Characteristic.FirmwareRevision, this.device.firmwareVersion);
 
@@ -114,6 +114,7 @@ export class FluoraPlatformAccessory {
     }
 
     this.accessory.getService(this.platform.Service.AccessoryInformation)!
+      .setCharacteristic(this.platform.Characteristic.Model, device.model ?? 'Fluora Smart Light')
       .setCharacteristic(this.platform.Characteristic.SerialNumber, device.serial)
       .setCharacteristic(this.platform.Characteristic.FirmwareRevision, device.firmwareVersion);
 
