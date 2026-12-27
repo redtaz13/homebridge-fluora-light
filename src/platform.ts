@@ -12,6 +12,11 @@ interface FluoraBroadcast {
   serial: unknown;
   firmware_version: unknown;
   nickname: unknown;
+  debug: unknown;
+}
+
+interface FluoraDebugBroadcast {
+  build: unknown;
 }
 
 export interface FluoraDevice {
@@ -19,6 +24,7 @@ export interface FluoraDevice {
   serial: string;
   firmwareVersion: string;
   nickname: string;
+  model?: string;
   lastSeen: string;
 }
 
@@ -30,6 +36,7 @@ export class FluoraHomebridgePlatform implements DynamicPlatformPlugin {
   private readonly accessoryHandlers: Map<string, FluoraPlatformAccessory> = new Map();
 
   private discoverySocket?: dgram.Socket;
+  private readonly lastRegistrationBySerial: Map<string, number> = new Map();
 
   constructor(
     public readonly log: Logging,
@@ -96,7 +103,7 @@ export class FluoraHomebridgePlatform implements DynamicPlatformPlugin {
       return;
     }
 
-    const device = this.normalizeDiscoveryPayload(payload);
+    const device = this.normalizeDiscoveryPayload(payload, remoteAddress);
     if (!device) {
       this.log.debug('Ignoring incomplete Fluora discovery message from %s', remoteAddress);
       return;
@@ -105,28 +112,50 @@ export class FluoraHomebridgePlatform implements DynamicPlatformPlugin {
     this.registerOrUpdateDevice(device);
   }
 
-  private normalizeDiscoveryPayload(payload: unknown): FluoraDevice | undefined {
+  private normalizeDiscoveryPayload(payload: unknown, remoteAddress: string): FluoraDevice | undefined {
     if (!payload || typeof payload !== 'object') {
       return undefined;
     }
 
     const broadcast = payload as FluoraBroadcast;
     if (
-      typeof broadcast.ip_address !== 'string' ||
-      typeof broadcast.serial !== 'string' ||
-      typeof broadcast.firmware_version !== 'string' ||
-      typeof broadcast.nickname !== 'string'
+      typeof broadcast.ip_address === 'string' &&
+      typeof broadcast.serial === 'string' &&
+      typeof broadcast.firmware_version === 'string' &&
+      typeof broadcast.nickname === 'string'
     ) {
-      return undefined;
+      return {
+        ipAddress: broadcast.ip_address,
+        serial: broadcast.serial,
+        firmwareVersion: broadcast.firmware_version,
+        nickname: broadcast.nickname,
+        lastSeen: new Date().toISOString(),
+      };
     }
 
-    return {
-      ipAddress: broadcast.ip_address,
-      serial: broadcast.serial,
-      firmwareVersion: broadcast.firmware_version,
-      nickname: broadcast.nickname,
-      lastSeen: new Date().toISOString(),
-    };
+    // The Fluora Mini does not send the discovery fields above. Its broadcast
+    // on the same port is a debug/telemetry payload whose only top-level key
+    // is "debug" (verified by capturing a Mini broadcast: 803 bytes from the
+    // device, containing no ip_address, serial, firmware_version or nickname).
+    // Identify the Mini from the sender's address instead: the source IP is
+    // the address the CoAP client needs anyway, and the debug payload's build
+    // number is the only firmware identifier the Mini provides.
+    if (broadcast.debug && typeof broadcast.debug === 'object' && !Array.isArray(broadcast.debug)) {
+      const debug = broadcast.debug as FluoraDebugBroadcast;
+
+      return {
+        ipAddress: remoteAddress,
+        serial: `fluora-mini-${remoteAddress.replaceAll('.', '-')}`,
+        firmwareVersion: typeof debug.build === 'number' || typeof debug.build === 'string'
+          ? String(debug.build)
+          : 'unknown',
+        nickname: 'Fluora Mini',
+        model: 'Fluora Mini',
+        lastSeen: new Date().toISOString(),
+      };
+    }
+
+    return undefined;
   }
 
   private registerOrUpdateDevice(device: FluoraDevice) {
@@ -134,6 +163,19 @@ export class FluoraHomebridgePlatform implements DynamicPlatformPlugin {
     const existingAccessory = this.accessories.get(uuid);
 
     if (existingAccessory) {
+      // The Mini rebroadcasts its debug payload in bursts (multiple packets
+      // per second at power-up). Skip redundant accessory updates when
+      // nothing about the device has changed.
+      const lastRegistration = this.lastRegistrationBySerial.get(device.serial) ?? 0;
+      const cachedDevice = existingAccessory.context.device as FluoraDevice | undefined;
+      if (
+        cachedDevice?.ipAddress === device.ipAddress &&
+        Date.now() - lastRegistration < 60_000
+      ) {
+        return;
+      }
+      this.lastRegistrationBySerial.set(device.serial, Date.now());
+
       this.log.debug('Updating cached Fluora accessory: %s (%s)', device.nickname, device.serial);
       existingAccessory.context.device = device;
       existingAccessory.displayName = device.nickname;
@@ -141,6 +183,8 @@ export class FluoraHomebridgePlatform implements DynamicPlatformPlugin {
       this.api.updatePlatformAccessories([existingAccessory]);
       return;
     }
+
+    this.lastRegistrationBySerial.set(device.serial, Date.now());
 
     this.log.info('Adding new Fluora accessory: %s (%s)', device.nickname, device.serial);
 
